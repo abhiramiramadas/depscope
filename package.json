@@ -1,19 +1,20 @@
-
 {
   "name": "depscope",
-  "version": "0.2.0",
+  "version": "1.0.0",
   "description": "Dependency cleanup plan for Node.js projects: what to remove (with proof), what is vulnerable, what is outdated, plus copy-paste fixes.",
-  "type": "module",
   "bin": {
-    "depscope": "./bin/depscope.js"
+    "depscope": "bin/depscope.js"
   },
   "files": [
     "bin",
-    "lib",
     "README.md"
   ],
   "engines": {
     "node": ">=18"
+  },
+  "scripts": {
+    "test": "node --test test/depscope.test.js",
+    "start": "node bin/depscope.js"
   },
   "keywords": [
     "dependencies",
@@ -26,40 +27,14 @@
     "depcheck",
     "developer-tools"
   ],
-  "license": "MIT",
-  "scripts": {
-    "test": "node test/run.js",
-    "start": "node ./bin/depscope.js"
-  }
-
-}
-
-{
-  "name": "depscope",
-  "version": "0.2.0",
-  "description": "A local dependency health scanner for Node.js projects",
-  "type": "module",
-  "bin": {
-    "depscope": "./bin/depscope.js"
+  "author": "Abhirami Ramadas",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/abhiramiramadas/depscope.git"
   },
-  "engines": {
-    "node": ">=18"
+  "bugs": {
+    "url": "https://github.com/abhiramiramadas/depscope/issues"
   },
-  "keywords": [
-    "dependencies",
-    "npm",
-    "security",
-    "developer-tools",
-    "audit"
-  ],
-  "license": "MIT",
-  "scripts": {
-    "test": "node --test",
-    "start": "node ./bin/depscope.js"
-  },
-  "files": [
-    "bin",
-    "lib",
-    "README.md"
-  ]
+  "homepage": "https://github.com/abhiramiramadas/depscope#readme",
+  "license": "MIT"
 }

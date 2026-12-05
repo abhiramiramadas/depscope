@@ -161,6 +161,44 @@ function lineCounter(text) {
   };
 }
 
+// Blank out // and /* */ comments (keeping line numbers) so commented-out imports do not count.
+const CODE_EXT = new Set(['.js', '.jsx', '.mjs', '.cjs', '.ts', '.tsx', '.mts', '.cts']);
+function stripComments(t) {
+  let out = '', i = 0, quote = null;
+  while (i < t.length) {
+    const c = t[i], n = t[i + 1];
+    if (quote) {
+      out += c;
+      if (c === '\\') { out += n === undefined ? '' : n; i += 2; continue; }
+      if (c === quote || (c === '\n' && quote !== '`')) quote = null;
+      i++;
+    } else if (c === '"' || c === "'" || c === '`') { quote = c; out += c; i++; }
+    else if (c === '/' && n === '/') { while (i < t.length && t[i] !== '\n') { out += ' '; i++; } }
+    else if (c === '/' && n === '*') {
+      out += '  '; i += 2;
+      while (i < t.length && !(t[i] === '*' && t[i + 1] === '/')) { out += t[i] === '\n' ? '\n' : ' '; i++; }
+      out += '  '; i += 2;
+    } else { out += c; i++; }
+  }
+  return out;
+}
+
+// Test fixtures often contain code as text; "require('x')" inside a string is not a real import.
+const FIXTURE_PATH = /(^|\/)(__fixtures__|__mocks__|fixtures?|mocks?)\//i;
+function insideString(text, idx) {
+  const start = text.lastIndexOf('\n', idx - 1) + 1;
+  let quote = null;
+  for (let i = start; i < idx; i++) {
+    const c = text[i];
+    if (quote) {
+      if (c === '\\') i++;
+      else if (c === quote) quote = null;
+    } else if (c === '"' || c === "'" || c === '`') quote = c;
+    else if (c === '/' && text[i + 1] === '/') return false; // rest of line is a comment
+  }
+  return quote !== null;
+}
+
 function aliasesFor(name) {
   const full = [name];
   const short = [];
@@ -265,6 +303,7 @@ function analyze(target, opts) {
     if (['.ts', '.tsx', '.mts', '.cts'].includes(ext)) hasTS = true;
 
     if (JS_EXT.has(ext)) {
+      if (CODE_EXT.has(ext)) text = stripComments(text);
       const lc = lineCounter(text);
       IMPORT_RE.lastIndex = 0;
       let m;
@@ -273,7 +312,9 @@ function analyze(target, opts) {
         if (!name) continue;
         const line = lc(m.index);
         addUse(name, rel, line, 'import');
-        if (!builtins.has(name) && !missingHits.has(name)) missingHits.set(name, { file: rel, line });
+        if (!builtins.has(name) && !missingHits.has(name) && !insideString(text, m.index) && !FIXTURE_PATH.test(rel)) {
+          missingHits.set(name, { file: rel, line });
+        }
       }
     } else if (CSS_EXT.has(ext)) {
       const lc = lineCounter(text);
@@ -480,7 +521,12 @@ function analyze(target, opts) {
           const fa = v.fixAvailable;
           if (fa === true) fix = { kind: 'auto', cmd: 'npm audit fix', text: 'Fixed by npm audit fix, no breaking changes.' };
           else if (fa && typeof fa === 'object') {
-            fix = {
+            const have = parseSemver((readJSON(path.join(nm, ...String(fa.name).split('/'), 'package.json')) || {}).version);
+            const want = parseSemver(fa.version);
+            const isDowngrade = have && want && (want[0] - have[0] || want[1] - have[1] || want[2] - have[2]) < 0;
+            if (isDowngrade) {
+              fix = { kind: 'none', cmd: null, text: `npm suggests ${fa.name}@${fa.version}, which is older than the ${have.join('.')} you have. Do not downgrade; check the advisory for a safer route.` };
+            } else fix = {
               kind: fa.isSemVerMajor ? 'major' : 'direct',
               cmd: `npm install ${fa.name}@${fa.version}`, pkg: fa.name,
               text: fa.isSemVerMajor
@@ -884,135 +930,5 @@ function main() {
   }
 }
 
-main();
-#!/usr/bin/env node
-import fs from "node:fs";
-import path from "node:path";
-import { pathToFileURL } from "node:url";
-import { scanProject } from "../lib/scanner.js";
-import { writeReport } from "../lib/report.js";
-
-const SEVERITIES = ["low", "moderate", "high", "critical"];
-const VERSION = JSON.parse(
-  fs.readFileSync(new URL("../package.json", import.meta.url), "utf8")
-).version;
-
-function usage() {
-  console.log(`
-DEPSCOPE ${VERSION} — dependency health scanner
-
-Usage:
-  depscope [project-directory] [options]      (defaults to current directory)
-
-Options:
-  --no-audit            Skip npm audit (security check)
-  --no-outdated         Skip npm outdated (version check)
-  --json                Print results as JSON to stdout (no HTML report)
-  --output <file>       Write the HTML report to <file>
-  --fail-on <severity>  Exit 1 if a vulnerability of this severity or higher
-                        is found (low | moderate | high | critical) — for CI
-  --version, -v         Print version
-  --help, -h            Show this help
-
-Examples:
-  depscope .
-  depscope ../my-app --no-audit
-  depscope . --json > deps.json
-  depscope . --fail-on high --output reports/deps.html
-`);
-}
-
-export function parseArgs(argv) {
-  const opts = { audit: true, outdated: true, json: false, output: null, failOn: null, target: ".", help: false, version: false };
-  const positional = [];
-
-  for (let i = 0; i < argv.length; i++) {
-    const a = argv[i];
-    switch (a) {
-      case "--help": case "-h": opts.help = true; break;
-      case "--version": case "-v": opts.version = true; break;
-      case "--no-audit": opts.audit = false; break;
-      case "--no-outdated": opts.outdated = false; break;
-      case "--json": opts.json = true; break;
-      case "--output": case "-o":
-        if (!argv[i + 1] || argv[i + 1].startsWith("-")) throw new Error(`${a} needs a file path`);
-        opts.output = argv[++i];
-        break;
-      case "--fail-on": {
-        const v = argv[++i];
-        if (!SEVERITIES.includes(v)) throw new Error(`--fail-on must be one of: ${SEVERITIES.join(", ")}`);
-        opts.failOn = v;
-        break;
-      }
-      default:
-        if (a.startsWith("-")) throw new Error(`Unknown option: ${a} (see --help)`);
-        positional.push(a);
-    }
-  }
-
-  if (positional.length > 1) throw new Error("Only one project directory can be scanned at a time");
-  if (positional[0]) opts.target = positional[0];
-  return opts;
-}
-
-export function exceedsThreshold(severityCounts = {}, failOn) {
-  if (!failOn) return false;
-  const from = SEVERITIES.indexOf(failOn);
-  return SEVERITIES.slice(from).some((s) => Number(severityCounts[s] ?? 0) > 0);
-}
-
-async function main() {
-  let opts;
-  try {
-    opts = parseArgs(process.argv.slice(2));
-  } catch (error) {
-    console.error(`\n  DEPSCOPE error: ${error.message}\n`);
-    process.exit(2);
-  }
-
-  if (opts.help) return usage();
-  if (opts.version) return console.log(VERSION);
-
-  const target = path.resolve(process.cwd(), opts.target);
-  // In --json mode stdout must stay machine-readable, so progress goes to stderr
-  const log = opts.json ? console.error : console.log;
-
-  log("\n  DEPSCOPE  ·  Project health scanner");
-  log("  -----------------------------------");
-  log(`  Scanning: ${target}\n`);
-
-  try {
-    const result = await scanProject(target, { audit: opts.audit, outdated: opts.outdated });
-    const { summary, checks, checkErrors } = result;
-
-    if (opts.json) {
-      console.log(JSON.stringify(result, null, 2));
-    } else {
-      const reportPath = await writeReport(result, target, opts.output);
-      log("  Scan complete.\n");
-      log(`  Dependencies:          ${summary.total}`);
-      log(`  Potentially unused:    ${summary.potentiallyUnused}`);
-      log(`  Outdated:              ${checks.outdated === "completed" ? summary.outdated : `n/a (${checks.outdated})`}`);
-      log(`  Vulnerabilities:       ${checks.audit === "completed" ? summary.vulnerabilities : `n/a (${checks.audit})`}`);
-      if (summary.healthScore != null) log(`  Health score:          ${summary.healthScore}/100`);
-      log(`\n  HTML report: ${reportPath}\n`);
-    }
-
-    for (const [check, message] of Object.entries(checkErrors ?? {})) {
-      console.error(`  ! ${check} could not complete: ${message}`);
-    }
-    log("  Note: unused-package detection is heuristic. Review findings before removing packages.\n");
-
-    if (exceedsThreshold(summary.vulnerabilitiesBySeverity, opts.failOn)) {
-      console.error(`  Failing: vulnerabilities at or above "${opts.failOn}" severity found.\n`);
-      process.exit(1);
-    }
-  } catch (error) {
-    console.error(`\n  DEPSCOPE error: ${error.message}\n`);
-    process.exit(1);
-  }
-}
-
-if (process.argv[1] && import.meta.url === pathToFileURL(fs.realpathSync(process.argv[1])).href) {
-  main();
-}
+if (require.main === module) main();
+else module.exports = { parseArgs, analyze, buildPlan, score, bumpType, specToPkg, renderHTML };
